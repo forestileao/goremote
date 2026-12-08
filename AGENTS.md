@@ -5,8 +5,10 @@ Keep the application-side library small. Go Remote targets Linux first and uses 
 ## Project structure
 
 - The root `goremote` package is the application integration API. Put the future `Start` entry point in `remote.go`.
-- `cmd/goremote/` owns CLI argument handling, command dispatch, and exit status. Follow Go's [module layout for packages and commands](https://go.dev/doc/modules/layout#packages-and-commands-in-the-same-repository) and Delve's [CLI entry point](https://github.com/go-delve/delve/blob/master/cmd/dlv/main.go) as references.
-- Add private packages under `internal/` as their first feature lands. `generator` belongs to the build tool. `registry`, the RPC gateway, and enforcement at the RPC boundary belong to the application runtime. `discovery` finds active local endpoints, and `transport` owns socket I/O and message framing. `evaluator` and `repl` belong to the separate CLI process, including Yaegi, shell variables, history, and completion.
+- `cmd/goremote/` owns Cobra command definitions, argument handling, and exit status. Give each subcommand its own file. Follow Go's [module layout for packages and commands](https://go.dev/doc/modules/layout#packages-and-commands-in-the-same-repository) and Delve's [CLI entry point](https://github.com/go-delve/delve/blob/master/cmd/dlv/main.go) as references.
+- `internal/generator/` loads the target import graph, builds the catalog, and overlays generated registrations for `go build`. Keep package selection and symbol extraction shared between `symbols` and `build`.
+- `internal/testsupport/` holds shared test helpers. Use it to run CLI fixture commands with consistent Go settings.
+- `registry/` is the standard-library-only runtime package used by generated code. Add private packages under `internal/` as features land. The RPC gateway and its enforcement belong to the application runtime. `discovery` finds active local endpoints, and `transport` owns socket I/O and message framing. `evaluator` and `repl` belong to the separate CLI process, including Yaegi, shell variables, history, and completion.
 - Add `examples/` for runnable integration examples and `benchmarks/` for a baseline application and its instrumented counterpart when those deliverables exist. Keep ordinary tests alongside the code they exercise.
 
 ## Runtime boundaries

@@ -1,20 +1,25 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 )
 
 func main() {
-	args := os.Args[1:]
-	switch {
-	case len(args) == 0, len(args) == 1 && (args[0] == "-h" || args[0] == "--help"):
-		fmt.Println(`Usage: goremote [--help]
-
-Go Remote is a developer console for running Go applications.
-This scaffold provides the CLI entry point.`)
-	default:
-		fmt.Fprintf(os.Stderr, "goremote: unsupported arguments %q\nRun 'goremote --help' for usage.\n", args)
-		os.Exit(2)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	command := newRootCommand()
+	command.SetArgs(normalizeGoFlags(os.Args[1:]))
+	err := command.ExecuteContext(ctx)
+	stop()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "goremote:", err)
+		var usage usageError
+		if errors.As(err, &usage) {
+			os.Exit(2)
+		}
+		os.Exit(1)
 	}
 }

@@ -2,20 +2,47 @@
 
 Go Remote is an open-source Go library and CLI inspired by Elixir's [Remote IEx](https://iex.hexdocs.pm/#module-remote-shells). Its goal is to let developers discover symbols, inspect state, and call permitted compiled functions in a running Go application.
 
-## Run the scaffold
+## Build the CLI
 
-Use Go 1.26 or later.
+Use Go 1.26 or later on Linux.
 
 ```sh
-go run ./cmd/goremote --help
-go build ./...
+go install ./cmd/goremote
+goremote --help
 ```
 
-The root package and CLI entry point are in place. The CLI currently displays help.
+## Catalog and register symbols
+
+From your application module, point the build at one main package. The catalog
+includes exported functions, methods, types, aliases, fields, constants, and
+variables from that package and its existing same-module dependencies.
+
+```sh
+goremote symbols .
+goremote symbols --tags feature .
+```
+
+To build a local application with a compiled registry, add the Go Remote module
+to its `go.mod` and point the replacement at this checkout. The module path is
+provisional.
+
+```sh
+go mod edit -require=goremote@v0.0.0
+go mod edit -replace=goremote=/absolute/path/to/goremote
+goremote build -o myapp .
+```
+
+Pass the same tags to both commands for the same catalog. The build uses a
+temporary Go overlay. Generated initializers store metadata and direct references
+to non-generic package functions in `goremote/registry`. Other declarations
+are metadata-only in this version. Constants use exact strings in the JSON catalog.
+Cataloging variables records their types.
 
 ## Target workflow
 
-The application will opt in by calling `goremote.Start()`. Developers will then build it with `goremote build -o myapp .`, run the resulting binary, and launch `goremote` to select a running application on the same Linux machine.
+The planned `goremote.Start()` entry point will use this registry to let developers
+connect to a running application on the same Linux machine. This release provides
+the build-time catalog and in-process registry.
 
 ```text
 go> packages()
