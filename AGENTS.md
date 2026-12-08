@@ -1,0 +1,31 @@
+# Go Remote contributor guide
+
+Keep the application-side library small. Go Remote targets Linux first and uses Unix domain sockets to communicate with applications that explicitly opt in.
+
+## Project structure
+
+- The root `goremote` package is the application integration API. Put the future `Start` entry point in `remote.go`.
+- `cmd/goremote/` owns CLI argument handling, command dispatch, and exit status. Follow Go's [module layout for packages and commands](https://go.dev/doc/modules/layout#packages-and-commands-in-the-same-repository) and Delve's [CLI entry point](https://github.com/go-delve/delve/blob/master/cmd/dlv/main.go) as references.
+- Add private packages under `internal/` as their first feature lands. `generator` belongs to the build tool. `registry`, the RPC gateway, and enforcement at the RPC boundary belong to the application runtime. `discovery` finds active local endpoints, and `transport` owns socket I/O and message framing. `evaluator` and `repl` belong to the separate CLI process, including Yaegi, shell variables, history, and completion.
+- Add `examples/` for runnable integration examples and `benchmarks/` for a baseline application and its instrumented counterpart when those deliverables exist. Keep ordinary tests alongside the code they exercise.
+
+## Runtime boundaries
+
+- Keep package scanning, code generation, and evaluator dependencies out of the application binary. Keep the Go compiler a build-time dependency.
+- Enforce permissions and request, response, and concurrency limits at the application RPC boundary. Deny native calls until explicitly allowed. Expose state as serialized snapshots through app-provided accessors.
+- Recover recoverable panics at the call boundary. Pass cancellation through `context.Context` where supported. A call that outlives its deadline still occupies a slot until it returns.
+
+## Changes and checks
+
+Use Ponytail. Start with the smallest complete change, prefer existing code and the standard library, and add packages or dependencies when a feature needs them.
+
+Keep tests that catch a concrete regression through the CLI, public Go API, or socket. State the behavior and the failure the test would catch. Use real fixtures for build and RPC checks and independent expected results. Avoid assertions about private call order, fixture construction, or generated formatting. Use the project-local [TDD skill](.agents/skills/tdd/SKILL.md) from [Matt Pocock's skills repository](https://github.com/mattpocock/skills/tree/main/skills/engineering/tdd) for the behavior-first approach.
+
+Run these from the module root after changing Go code.
+
+```sh
+go test ./...
+go vet ./...
+go build ./...
+go run ./cmd/goremote --help
+```
