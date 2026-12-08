@@ -3,6 +3,7 @@ package transport
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,8 +16,11 @@ const (
 	maxResponse  = 1 << 20
 	maxSessions  = 2
 	ioTimeout    = 5 * time.Second
+	callTimeout  = 5 * time.Second
 	probeTimeout = 300 * time.Millisecond
 )
+
+var errFrameTooLarge = errors.New("frame exceeds size limit")
 
 // Process identifies an application with a live Go Remote listener.
 type Process struct {
@@ -25,9 +29,11 @@ type Process struct {
 }
 
 type request struct {
-	Version int    `json:"version"`
-	Op      string `json:"op"`
-	Offset  int    `json:"offset,omitempty"`
+	Version int             `json:"version"`
+	Op      string          `json:"op"`
+	Offset  int             `json:"offset,omitempty"`
+	Symbol  string          `json:"symbol,omitempty"`
+	Args    json.RawMessage `json:"args,omitempty"`
 }
 
 type response struct {
@@ -35,6 +41,7 @@ type response struct {
 	Process *Process          `json:"process,omitempty"`
 	Symbols []json.RawMessage `json:"symbols"`
 	Next    *int              `json:"next,omitempty"`
+	Results json.RawMessage   `json:"results,omitempty"`
 	Error   string            `json:"error,omitempty"`
 }
 
@@ -60,7 +67,7 @@ func writeFrame(w io.Writer, limit int, payload any) error {
 		return err
 	}
 	if len(body) > limit {
-		return fmt.Errorf("frame size %d exceeds limit %d", len(body), limit)
+		return fmt.Errorf("%w: %d bytes exceeds %d", errFrameTooLarge, len(body), limit)
 	}
 	var header [4]byte
 	binary.BigEndian.PutUint32(header[:], uint32(len(body)))

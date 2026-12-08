@@ -56,6 +56,21 @@ func testLiveDiscovery(t *testing.T, cli, app string, catalog []registry.Symbol)
 		}
 	})
 
+	t.Run("reject invalid call policy before opening a socket", func(t *testing.T) {
+		for _, check := range []struct{ mode, message string }{
+			{"conflict", "cannot combine"},
+			{"unknown", "unknown or unsupported call target"},
+		} {
+			cmd := testsupport.CLICommand(base, app, "serve", check.mode)
+			if output, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(output), check.message) {
+				t.Fatalf("invalid option %s: %v\n%s", check.mode, err, output)
+			}
+		}
+		if _, err := os.Stat(socketDir); !os.IsNotExist(err) {
+			t.Fatalf("invalid call policies created a socket directory: %v", err)
+		}
+	})
+
 	probe, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(base, "probe.sock"), Net: "unix"})
 	if errors.Is(err, syscall.EPERM) {
 		t.Skipf("environment prohibits Unix listeners: %v", err)
@@ -76,6 +91,7 @@ func testLiveDiscovery(t *testing.T, cli, app string, catalog []registry.Symbol)
 		if !slices.Equal(got, catalog) {
 			t.Fatalf("live catalog differs from static catalog: %+v", got)
 		}
+		expectCLICallFailure(t, base, cli, pid, "Count", "calls are disabled")
 		stop(false)
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Fatalf("socket remained after graceful shutdown: %v", err)
@@ -83,6 +99,27 @@ func testLiveDiscovery(t *testing.T, cli, app string, catalog []registry.Symbol)
 		if got := list(); !slices.Equal(got, want[:2]) {
 			t.Fatalf("ps after shutdown: %v", got)
 		}
+	})
+
+	t.Run("live call policies", func(t *testing.T) {
+		t.Run("read-only allowlist", func(t *testing.T) {
+			pid, stop := startLiveFixture(t, base, app, "serve", "read-only")
+			expectCLICallResult(t, base, cli, pid, "Count", "[42]")
+			expectCLICallFailure(t, base, cli, pid, "Increment", "not allowed")
+			expectCLICallResult(t, base, cli, pid, "InvocationCount", "[0]")
+			expectCLICallFailure(t, base, cli, pid, "PanicCall", "function panicked")
+			got := decodeCatalog(t, testsupport.RunCLI(t, base, cli, "connect", strconv.Itoa(pid)))
+			if !slices.Equal(got, catalog) {
+				t.Fatal("catalog changed after a panic")
+			}
+			stop(false)
+		})
+		t.Run("all supported exported calls", func(t *testing.T) {
+			pid, stop := startLiveFixture(t, base, app, "serve", "all")
+			expectCLICallResult(t, base, cli, pid, "Increment", "[]")
+			expectCLICallResult(t, base, cli, pid, "InvocationCount", "[1]")
+			stop(false)
+		})
 	})
 
 	t.Run("page size limits and stale endpoints", func(t *testing.T) {
@@ -101,7 +138,7 @@ func testLiveDiscovery(t *testing.T, cli, app string, catalog []registry.Symbol)
 
 		conn := dialFixtureSocket(t, path)
 		defer conn.Close()
-		reply := exchangeFixtureFrame(t, conn, `{"version":1,"op":"call"}`)
+		reply := exchangeFixtureFrame(t, conn, `{"version":1,"op":"unknown"}`)
 		if !strings.Contains(reply.Error, "unsupported operation") {
 			t.Fatalf("expected unsupported operation error, got %q", reply.Error)
 		}
@@ -187,6 +224,25 @@ func testLiveDiscovery(t *testing.T, cli, app string, catalog []registry.Symbol)
 		listener.Close()
 		<-done
 	})
+}
+
+func expectCLICallResult(t *testing.T, dir, cli string, pid int, name, want string) {
+	t.Helper()
+	got := testsupport.RunCLI(t, dir, cli, "call", strconv.Itoa(pid), "example.test/app."+name, "[]")
+	if strings.TrimSpace(string(got)) != want {
+		t.Fatalf("%s returned %s, want %s", name, got, want)
+	}
+}
+
+func expectCLICallFailure(t *testing.T, dir, cli string, pid int, name, message string) {
+	t.Helper()
+	cmd := testsupport.CLICommand(dir, cli, "call", strconv.Itoa(pid), "example.test/app."+name, "[]")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err == nil || len(output) != 0 || !strings.Contains(stderr.String(), message) {
+		t.Fatalf("%s: got %v, stdout %q, stderr %q", name, err, output, stderr.String())
+	}
 }
 
 func startLiveFixture(t *testing.T, dir, app string, args ...string) (int, func(kill bool)) {

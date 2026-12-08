@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,6 +45,29 @@ func Processes(ctx context.Context) ([]Process, error) {
 
 // Catalog fetches and validates all pages from a single live process.
 func Catalog(ctx context.Context, pid int) ([]registry.Symbol, error) {
+	client, err := sessionForPID(ctx, pid)
+	if err != nil {
+		return nil, err
+	}
+	defer client.close()
+	symbols, err := client.catalog()
+	if err != nil {
+		return nil, fmt.Errorf("fetch catalog from PID %d: %w", pid, err)
+	}
+	return symbols, nil
+}
+
+// Call invokes one explicitly enabled function in the selected process.
+func Call(ctx context.Context, pid int, symbol string, args json.RawMessage) (json.RawMessage, error) {
+	client, err := sessionForPID(ctx, pid)
+	if err != nil {
+		return nil, err
+	}
+	defer client.close()
+	return client.call(symbol, args)
+}
+
+func sessionForPID(ctx context.Context, pid int) (*session, error) {
 	candidates, err := endpoints()
 	if err != nil {
 		return nil, err
@@ -56,12 +80,7 @@ func Catalog(ctx context.Context, pid int) ([]registry.Symbol, error) {
 		if err != nil {
 			continue
 		}
-		defer client.close()
-		symbols, err := client.catalog()
-		if err != nil {
-			return nil, fmt.Errorf("fetch catalog from PID %d: %w", pid, err)
-		}
-		return symbols, nil
+		return client, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -104,15 +123,16 @@ func (s *session) close() {
 
 func (s *session) exchange(req request) (response, error) {
 	var reply response
-	deadline := time.Now().Add(ioTimeout)
-	if limit, ok := s.ctx.Deadline(); ok && limit.Before(deadline) {
-		deadline = limit
-	}
-	if err := s.conn.SetDeadline(deadline); err != nil {
+	if err := s.conn.SetDeadline(s.deadline(ioTimeout)); err != nil {
 		return reply, err
 	}
 	if err := writeFrame(s.conn, maxRequest, req); err != nil {
 		return reply, err
+	}
+	if req.Op == "call" {
+		if err := s.conn.SetReadDeadline(s.deadline(callTimeout + ioTimeout)); err != nil {
+			return reply, err
+		}
 	}
 	if err := readFrame(s.conn, maxResponse, &reply); err != nil {
 		return reply, err
@@ -124,6 +144,25 @@ func (s *session) exchange(req request) (response, error) {
 		return reply, errors.New(reply.Error)
 	}
 	return reply, nil
+}
+
+func (s *session) deadline(duration time.Duration) time.Time {
+	deadline := time.Now().Add(duration)
+	if limit, ok := s.ctx.Deadline(); ok && limit.Before(deadline) {
+		return limit
+	}
+	return deadline
+}
+
+func (s *session) call(symbol string, args json.RawMessage) (json.RawMessage, error) {
+	reply, err := s.exchange(request{Version: version, Op: "call", Symbol: symbol, Args: args})
+	if err != nil {
+		return nil, err
+	}
+	if result := bytes.TrimSpace(reply.Results); len(result) == 0 || result[0] != '[' {
+		return nil, errors.New("invalid call results")
+	}
+	return reply.Results, nil
 }
 
 func (s *session) catalog() ([]registry.Symbol, error) {

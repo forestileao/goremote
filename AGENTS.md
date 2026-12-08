@@ -15,6 +15,7 @@ Keep the application-side library small. Go Remote targets Linux first and uses 
 
 - Keep package scanning, code generation, and evaluator dependencies out of the application binary. Keep the Go compiler a build-time dependency.
 - Verify Linux peer credentials on both sides of a connection. Discovery also checks the authenticated process PID against the socket filename. Keep catalog pages within the encoded response budget.
+- Keep invocation opt-in. Build the call index once at startup, use the compiled references, and authorize the target before decoding typed arguments. Share the call slot across listener restarts and hold it until the worker exits.
 - Enforce permissions and request, response, and concurrency limits at the application RPC boundary. Deny native calls until explicitly allowed. Expose state as serialized snapshots through app-provided accessors.
 - Recover recoverable panics at the call boundary. Pass cancellation through `context.Context` where supported. A call that outlives its deadline still occupies a slot until it returns.
 

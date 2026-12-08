@@ -1,84 +1,45 @@
 # Go Remote
 
-Go Remote is an open-source Go library and CLI inspired by Elixir's [Remote IEx](https://iex.hexdocs.pm/#module-remote-shells). Its goal is to let developers discover symbols, inspect state, and call permitted compiled functions in a running Go application.
+Discover symbols and call enabled functions in a running Go application. Inspired by Elixir's Remote IEx. Requires Linux and Go 1.26+.
 
-## Build the CLI
+## Quick start
 
-Use Go 1.26 or later on Linux.
+Install the CLI from this checkout.
 
 ```sh
 go install ./cmd/goremote
-goremote --help
 ```
 
-## Catalog and register symbols
-
-From your application module, point the build at one main package. The catalog
-includes exported functions, methods, types, aliases, fields, constants, and
-variables from that package and its existing same-module dependencies.
-
-```sh
-goremote symbols .
-goremote symbols --tags feature .
-```
-
-To build a local application with a compiled registry, add the Go Remote module
-to its `go.mod` and point the replacement at this checkout. The module path is
-provisional.
+From your application's module, add Go Remote.
 
 ```sh
 go mod edit -require=goremote@v0.0.0
-go mod edit -replace=goremote=/absolute/path/to/goremote
-goremote build -o myapp .
+go mod edit -replace=goremote=/path/to/goremote
 ```
 
-Pass the same tags to both commands for the same catalog. The build uses a
-temporary Go overlay. Generated initializers store metadata and direct references
-to non-generic package functions in `goremote/registry`. Other declarations
-are metadata-only in this version. Constants use exact strings in the JSON catalog.
-Cataloging variables records their types.
-
-## Discover a running application
-
-Call `goremote.Start()` from your application's `main` after the generated
-registry has initialized, and close the listener during application shutdown.
+Import `goremote` and add this to `main`. Replace the example name with a function your app declares read-only.
 
 ```go
-listener, err := goremote.Start()
+listener, err := goremote.Start(goremote.WithReadOnlyCalls("example.com/myapp/math.Add"))
 if err != nil {
     log.Fatal(err)
 }
 defer listener.Close()
 ```
 
-Build it with `goremote build -o myapp .` and start it normally. From another
-terminal on the same Linux machine, as the same user, run:
+`Start()` enables discovery. `WithAllExportedCalls()` also enables supported exported functions that may change application state.
+
+```sh
+goremote build -o myapp .
+./myapp
+```
+
+In another terminal as the same Linux user, replace `4210` with the PID from `goremote ps`.
 
 ```sh
 goremote ps
-goremote connect <pid>
+goremote connect 4210
+goremote call 4210 example.com/myapp/math.Add '[2,3]'  # [5]
 ```
 
-`connect` prints the running application's symbol metadata as JSON, in the same
-format as `goremote symbols`. It fetches the catalog in pages, so catalogs larger
-than 1 MiB can still be retrieved.
-
-Go Remote checks `GOREMOTE_RUNTIME_DIR`, then `$XDG_RUNTIME_DIR/goremote`, then
-`/tmp/goremote-<effective-uid>` for its socket directory. Set the same override
-in both processes if you need a different location. The directory must be
-user-owned with mode `0700`, and sockets use mode `0600`. Discovery verifies
-the live peer, so a socket left behind by an abrupt exit is skipped.
-
-## Planned shell
-
-The planned shell will reuse this connection to inspect state and call permitted
-functions.
-
-```text
-go> packages()
-go> symbols("users")
-go> user, err := users.FindByID(42)
-go> user.Name
-```
-
-The shell will own expression evaluation, history, and session variables. Native calls will require explicit permission and execute inside the application process. See [AGENTS.md](AGENTS.md) for package boundaries and verification commands.
+Use `goremote symbols .` to list symbols at build time.

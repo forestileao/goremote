@@ -16,10 +16,11 @@ import (
 	"goremote/registry"
 )
 
-// Server serves a read-only catalog over a Unix listener.
+// Server serves the catalog and opted-in calls over a Unix listener.
 type Server struct {
 	listener *net.UnixListener
 	process  Process
+	calls    *invoker
 	workers  sync.WaitGroup
 	mu       sync.Mutex
 	closed   bool
@@ -27,7 +28,19 @@ type Server struct {
 }
 
 // Listen creates a private socket and starts accepting sessions.
-func Listen() (*Server, error) {
+func Listen(allExports bool, readOnly []string) (_ *Server, err error) {
+	var calls *invoker
+	if allExports || len(readOnly) > 0 {
+		calls, err = prepareCalls(allExports, readOnly, registry.Symbols())
+		if err != nil {
+			return nil, err
+		}
+	}
+	defer func() {
+		if err != nil && calls != nil {
+			calls.cancel()
+		}
+	}()
 	dir, err := socketDirectory(true)
 	if err != nil {
 		return nil, err
@@ -53,6 +66,7 @@ func Listen() (*Server, error) {
 	server := &Server{
 		listener: listener,
 		process:  Process{PID: os.Getpid(), Name: filepath.Base(name)},
+		calls:    calls,
 		clients:  make(map[*net.UnixConn]struct{}),
 	}
 	server.workers.Go(server.accept)
@@ -92,6 +106,9 @@ func (s *Server) accept() {
 
 // Close closes the listener and waits for its workers to exit.
 func (s *Server) Close() error {
+	if s.calls != nil {
+		s.calls.cancel()
+	}
 	s.mu.Lock()
 	s.closed = true
 	err := s.listener.Close()
@@ -122,6 +139,11 @@ func (s *Server) serve(conn net.Conn) {
 			reply.Error = "unsupported protocol version"
 		case req.Op == "hello":
 			reply.Process = &s.process
+		case req.Op == "call":
+			reply = s.calls.invoke(req)
+			if err := conn.SetWriteDeadline(time.Now().Add(ioTimeout)); err != nil {
+				return
+			}
 		case req.Op == "symbols":
 			if snapshot == nil {
 				snapshot = registry.Symbols()
@@ -137,7 +159,11 @@ func (s *Server) serve(conn net.Conn) {
 		default:
 			reply.Error = "unsupported operation"
 		}
-		if err := writeFrame(conn, maxResponse, reply); err != nil {
+		err := writeFrame(conn, maxResponse, reply)
+		if req.Op == "call" && errors.Is(err, errFrameTooLarge) {
+			err = writeFrame(conn, maxResponse, callFailure("call response exceeds size limit"))
+		}
+		if err != nil {
 			return
 		}
 	}

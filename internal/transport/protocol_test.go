@@ -3,6 +3,7 @@ package transport
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"slices"
@@ -18,17 +19,55 @@ var registerFixture sync.Once
 
 func TestCatalogExchange(t *testing.T) {
 	process := Process{PID: 42, Name: "fixture"}
-	server := &Server{process: process}
-	want := []registry.Symbol{}
+	symbols := []registry.Symbol{}
 	for _, name := range []string{"A", "B", "C"} {
-		want = append(want, registry.Symbol{
+		symbols = append(symbols, registry.Symbol{
 			PackagePath: "example.test/fixture", Name: name, Kind: "constant",
 			Type: "string", Value: strings.Repeat("<", 60000),
 		})
 	}
+	firstFunction := len(symbols)
+	const packages, functionsPerPackage, typesPerPackage = 160, 6, 144
+	for p := range packages {
+		path := fmt.Sprintf("example.test/fixture/pkg%03d", p)
+		for f := range functionsPerPackage {
+			result := p*functionsPerPackage + f
+			symbols = append(symbols, registry.Symbol{
+				PackagePath: path, Name: fmt.Sprintf("Func%02d", f), Kind: "function",
+				Type: "func() int", Bindable: true, Function: func() int { return result },
+			})
+		}
+		for n := range typesPerPackage {
+			symbols = append(symbols, registry.Symbol{
+				PackagePath: path, Name: fmt.Sprintf("Model%03d", n), Kind: "type",
+				Type: "struct{ ID int64; ParentID int64; State string; Labels map[string]string; Children []int64 }",
+			})
+		}
+	}
 	registerFixture.Do(func() {
-		registry.Register([]registry.Symbol{want[2], want[1], want[0]})
+		unsorted := slices.Clone(symbols)
+		slices.Reverse(unsorted)
+		registry.Register(unsorted)
 	})
+	want := slices.Clone(symbols)
+	for i := range want {
+		want[i].Function = nil
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	symbols[firstFunction].Function = func() int {
+		close(started)
+		<-release
+		return 0
+	}
+	calls := newTestInvoker(t, true, nil, symbols)
+	if got := len(calls.targets); got != packages*functionsPerPackage {
+		t.Fatalf("indexed %d functions, want %d", got, packages*functionsPerPackage)
+	}
+	server := &Server{process: process, calls: calls}
 
 	oversized := pipeSession(t, server)
 	if err := oversized.conn.SetDeadline(time.Now().Add(ioTimeout)); err != nil {
@@ -44,20 +83,53 @@ func TestCatalogExchange(t *testing.T) {
 	}
 
 	client := pipeSession(t, server)
-	if _, err := client.exchange(request{Version: version, Op: "call"}); err == nil || err.Error() != "unsupported operation" {
+	if _, err := client.exchange(request{Version: version, Op: "unknown"}); err == nil || err.Error() != "unsupported operation" {
 		t.Fatalf("unexpected response to unsupported operation: %v", err)
 	}
 	hello, err := client.exchange(request{Version: version, Op: "hello"})
 	if err != nil || hello.Process == nil || *hello.Process != process {
 		t.Fatalf("hello: %+v, %v", hello.Process, err)
 	}
-	first, err := client.exchange(request{Version: version, Op: "symbols"})
+	viewer := pipeSession(t, server)
+	t.Cleanup(unblock)
+	callResult := make(chan error, 1)
+	go func() {
+		result, err := client.call("example.test/fixture/pkg000.Func00", []byte("[]"))
+		if err == nil && string(result) != "[0]" {
+			err = fmt.Errorf("first package returned %s, want [0]", result)
+		}
+		callResult <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("fixture function did not start")
+	}
+
+	first, err := viewer.exchange(request{Version: version, Op: "symbols"})
 	if err != nil || first.Next == nil || *first.Next != 2 || len(first.Symbols) != 2 {
 		t.Fatalf("first page should contain two symbols and a next offset: got %d symbols, %v", len(first.Symbols), err)
 	}
-	got, err := client.catalog()
+	got, err := viewer.catalog()
 	if err != nil || !slices.Equal(got, want) {
-		t.Fatalf("catalog should contain the entire sorted snapshot: got %d symbols, %v", len(got), err)
+		t.Fatalf("catalog should contain the entire sorted snapshot: got %d symbols, want %d, %v", len(got), len(want), err)
+	}
+	second := "example.test/fixture/pkg080.Func00"
+	if _, err := viewer.call(second, []byte("[]")); err == nil || err.Error() != "busy" {
+		t.Fatalf("second session should see the occupied slot: %v", err)
+	}
+	unblock()
+	if err := <-callResult; err != nil {
+		t.Fatal(err)
+	}
+	for target, expected := range map[string]string{
+		second:                               "[480]",
+		"example.test/fixture/pkg159.Func00": "[954]",
+	} {
+		result, err := viewer.call(target, []byte("[]"))
+		if err != nil || string(result) != expected {
+			t.Fatalf("%s returned %s, %v, want %s", target, result, err, expected)
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ package goremote
 
 import (
 	"errors"
+	"slices"
 	"sync"
 
 	"goremote/internal/transport"
@@ -21,15 +22,48 @@ type Server struct {
 	closeErr error
 }
 
+type startOptions struct {
+	allExports bool
+	readOnly   []string
+}
+
+// Option configures the Go Remote listener.
+type Option func(*startOptions)
+
+// WithAllExportedCalls enables calls to every supported exported function in
+// the compiled catalog. These functions can change application state.
+func WithAllExportedCalls() Option {
+	return func(opts *startOptions) { opts.allExports = true }
+}
+
+// WithReadOnlyCalls enables the named functions that the application declares
+// read-only. Names use the full import path followed by a dot and function name.
+func WithReadOnlyCalls(names ...string) Option {
+	names = slices.Clone(names)
+	return func(opts *startOptions) {
+		if opts.readOnly == nil {
+			opts.readOnly = []string{}
+		}
+		opts.readOnly = append(opts.readOnly, names...)
+	}
+}
+
 // Start publishes the application's symbol catalog on a private Linux socket.
 // Call it from main after the generated registry has initialized.
-func Start() (*Server, error) {
+func Start(options ...Option) (*Server, error) {
 	listenerState.Lock()
 	defer listenerState.Unlock()
 	if listenerState.active {
 		return nil, errors.New("Go Remote is already running in this process")
 	}
-	listener, err := transport.Listen()
+	var opts startOptions
+	for _, option := range options {
+		if option == nil {
+			return nil, errors.New("nil Go Remote option")
+		}
+		option(&opts)
+	}
+	listener, err := transport.Listen(opts.allExports, opts.readOnly)
 	if err != nil {
 		return nil, err
 	}

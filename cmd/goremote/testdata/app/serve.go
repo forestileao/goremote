@@ -11,6 +11,21 @@ import (
 )
 
 func serve() {
+	var options []goremote.Option
+	if len(os.Args) == 3 {
+		switch os.Args[2] {
+		case "read-only":
+			options = append(options, goremote.WithReadOnlyCalls(
+				"example.test/app.Count", "example.test/app.InvocationCount", "example.test/app.PanicCall",
+			))
+		case "all":
+			options = append(options, goremote.WithAllExportedCalls())
+		case "conflict":
+			options = append(options, goremote.WithAllExportedCalls(), goremote.WithReadOnlyCalls("example.test/app.Count"))
+		case "unknown":
+			options = append(options, goremote.WithReadOnlyCalls("example.test/app.Missing"))
+		}
+	}
 	if len(os.Args) == 3 && os.Args[2] == "large" {
 		for _, name := range []string{"LargeA", "LargeB", "LargeC"} {
 			registry.Register([]registry.Symbol{{
@@ -19,7 +34,7 @@ func serve() {
 			}})
 		}
 	}
-	server, err := goremote.Start()
+	server, err := goremote.Start(options...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -37,3 +52,11 @@ func serve() {
 		}
 	}
 }
+
+var invocations int
+
+func Increment() { invocations++ }
+
+func InvocationCount() int { return invocations }
+
+func PanicCall() { panic("fixture panic") }
