@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 
 	"github.com/spf13/cobra"
 
 	"goremote/internal/generator"
+	"goremote/registry"
 )
 
 func newSymbolsCommand() *cobra.Command {
@@ -23,11 +25,15 @@ func newSymbolsCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			encoder := json.NewEncoder(cmd.OutOrStdout())
-			encoder.SetIndent("", "  ")
-			return encoder.Encode(symbols)
+			return writeCatalog(cmd.OutOrStdout(), symbols)
 		},
 	}
 	cmd.Flags().StringVar(&tags, "tags", "", "comma-separated Go build tags")
 	return cmd
+}
+
+func writeCatalog(w io.Writer, symbols []registry.Symbol) error {
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(symbols)
 }

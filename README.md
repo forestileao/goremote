@@ -38,11 +38,41 @@ to non-generic package functions in `goremote/registry`. Other declarations
 are metadata-only in this version. Constants use exact strings in the JSON catalog.
 Cataloging variables records their types.
 
-## Target workflow
+## Discover a running application
 
-The planned `goremote.Start()` entry point will use this registry to let developers
-connect to a running application on the same Linux machine. This release provides
-the build-time catalog and in-process registry.
+Call `goremote.Start()` from your application's `main` after the generated
+registry has initialized, and close the listener during application shutdown.
+
+```go
+listener, err := goremote.Start()
+if err != nil {
+    log.Fatal(err)
+}
+defer listener.Close()
+```
+
+Build it with `goremote build -o myapp .` and start it normally. From another
+terminal on the same Linux machine, as the same user, run:
+
+```sh
+goremote ps
+goremote connect <pid>
+```
+
+`connect` prints the running application's symbol metadata as JSON, in the same
+format as `goremote symbols`. It fetches the catalog in pages, so catalogs larger
+than 1 MiB can still be retrieved.
+
+Go Remote checks `GOREMOTE_RUNTIME_DIR`, then `$XDG_RUNTIME_DIR/goremote`, then
+`/tmp/goremote-<effective-uid>` for its socket directory. Set the same override
+in both processes if you need a different location. The directory must be
+user-owned with mode `0700`, and sockets use mode `0600`. Discovery verifies
+the live peer, so a socket left behind by an abrupt exit is skipped.
+
+## Planned shell
+
+The planned shell will reuse this connection to inspect state and call permitted
+functions.
 
 ```text
 go> packages()
@@ -51,4 +81,4 @@ go> user, err := users.FindByID(42)
 go> user.Name
 ```
 
-The shell will own expression evaluation, history, and session variables. The application will own its generated symbol registry and Unix socket RPC server. Native calls will require explicit permission and execute inside the application process. See [AGENTS.md](AGENTS.md) for package boundaries and verification commands.
+The shell will own expression evaluation, history, and session variables. Native calls will require explicit permission and execute inside the application process. See [AGENTS.md](AGENTS.md) for package boundaries and verification commands.

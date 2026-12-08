@@ -21,7 +21,7 @@ func newRootCommand() *cobra.Command {
 	}
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	cmd.CompletionOptions.DisableDefaultCmd = true
-	cmd.AddCommand(newSymbolsCommand(), newBuildCommand())
+	cmd.AddCommand(newSymbolsCommand(), newBuildCommand(), newPSCommand(), newConnectCommand())
 	return cmd
 }
 

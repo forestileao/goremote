@@ -28,6 +28,10 @@ func Identity[T any](v T) T   { return v }
 func private()                {}
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		serve()
+		return
+	}
 	symbols := registry.Symbols()
 	for _, symbol := range symbols {
 		if (symbol.Function != nil) != symbol.Bindable {

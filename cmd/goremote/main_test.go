@@ -97,6 +97,9 @@ func TestSymbolsAndBuild(t *testing.T) {
 				t.Errorf("application linked CLI dependency %s", toolModule)
 			}
 		}
+		t.Run("live discovery", func(t *testing.T) {
+			testLiveDiscovery(t, cli, outputPath, catalog)
+		})
 	})
 
 	t.Run("invalid target fails before creating a binary", func(t *testing.T) {
