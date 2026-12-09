@@ -89,7 +89,11 @@ func packageSymbols(pkg *types.Package) []registry.Symbol {
 			symbol.Kind = "variable"
 		case *types.Const:
 			symbol.Kind = "constant"
+			symbol.Type = types.TypeString(types.Unalias(obj.Type()), packagePath)
 			symbol.Value = obj.Val().ExactString()
+			if base, ok := obj.Type().Underlying().(*types.Basic); ok && base.Name() != symbol.Type {
+				symbol.ConstBase = base.Name()
+			}
 		case *types.TypeName:
 			symbol.Kind = "type"
 			if obj.IsAlias() {

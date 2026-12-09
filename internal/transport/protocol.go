@@ -29,21 +29,32 @@ type Process struct {
 }
 
 type request struct {
-	Version int             `json:"version"`
-	Op      string          `json:"op"`
-	Offset  int             `json:"offset,omitempty"`
-	Symbol  string          `json:"symbol,omitempty"`
-	Args    json.RawMessage `json:"args,omitempty"`
+	Version            int             `json:"version"`
+	Op                 string          `json:"op"`
+	Offset             int             `json:"offset,omitempty"`
+	Symbol             string          `json:"symbol,omitempty"`
+	Args               json.RawMessage `json:"args,omitempty"`
+	Typed              bool            `json:"typed,omitempty"`
+	CancelOnDisconnect bool            `json:"cancel_on_disconnect,omitempty"`
+	IncludeCall        bool            `json:"include_call,omitempty"`
 }
 
 type response struct {
-	Version int               `json:"version"`
-	Process *Process          `json:"process,omitempty"`
-	Symbols []json.RawMessage `json:"symbols"`
-	Next    *int              `json:"next,omitempty"`
-	Results json.RawMessage   `json:"results,omitempty"`
-	Error   string            `json:"error,omitempty"`
+	Version            int               `json:"version"`
+	Process            *Process          `json:"process,omitempty"`
+	Symbols            []json.RawMessage `json:"symbols"`
+	Next               *int              `json:"next,omitempty"`
+	Signature          *Signature        `json:"signature,omitempty"`
+	Results            json.RawMessage   `json:"results,omitempty"`
+	Error              string            `json:"error,omitempty"`
+	ApplicationMessage string            `json:"application_message,omitempty"`
+	ErrorKind          string            `json:"error_kind,omitempty"`
 }
+
+// ApplicationError is an error returned by the invoked function itself.
+type ApplicationError struct{ Message string }
+
+func (e *ApplicationError) Error() string { return e.Message }
 
 func readFrame(r io.Reader, limit int, dst any) error {
 	var header [4]byte

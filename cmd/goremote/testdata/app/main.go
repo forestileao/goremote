@@ -10,6 +10,11 @@ import (
 )
 
 const Large = 1 << 100
+const Half = 0.5
+const ByteValue uint8 = 7
+const AccessValue Access = 3
+
+type Access uint8
 
 var Current User
 var goremoteRegistry int
@@ -17,6 +22,10 @@ var goremoteRegistry int
 type User struct {
 	Name         string
 	privateField int
+}
+
+type Profile struct {
+	*User
 }
 
 type Alias = User

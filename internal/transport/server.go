@@ -2,6 +2,7 @@ package transport
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -139,8 +140,14 @@ func (s *Server) serve(conn net.Conn) {
 			reply.Error = "unsupported protocol version"
 		case req.Op == "hello":
 			reply.Process = &s.process
+		case req.Op == "signature":
+			reply = s.calls.signature(req)
 		case req.Op == "call":
-			reply = s.calls.invoke(req)
+			if req.Typed || req.CancelOnDisconnect {
+				s.singleCall(conn, req)
+				return
+			}
+			reply = s.calls.invoke(req, context.Background())
 			if err := conn.SetWriteDeadline(time.Now().Add(ioTimeout)); err != nil {
 				return
 			}
@@ -155,13 +162,17 @@ func (s *Server) serve(conn net.Conn) {
 						cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
 				})
 			}
-			reply = symbolPage(snapshot, req.Offset)
+			var calls *invoker
+			if req.IncludeCall {
+				calls = s.calls
+			}
+			reply = symbolPage(snapshot, req.Offset, calls)
 		default:
 			reply.Error = "unsupported operation"
 		}
 		err := writeFrame(conn, maxResponse, reply)
-		if req.Op == "call" && errors.Is(err, errFrameTooLarge) {
-			err = writeFrame(conn, maxResponse, callFailure("call response exceeds size limit"))
+		if errors.Is(err, errFrameTooLarge) {
+			err = writeFrame(conn, maxResponse, callFailure(req.Op+" response exceeds size limit"))
 		}
 		if err != nil {
 			return
@@ -169,7 +180,7 @@ func (s *Server) serve(conn net.Conn) {
 	}
 }
 
-func symbolPage(symbols []registry.Symbol, offset int) response {
+func symbolPage(symbols []registry.Symbol, offset int, calls *invoker) response {
 	reply := response{Version: version}
 	if offset < 0 || offset > len(symbols) {
 		reply.Error = "invalid symbol offset"
@@ -183,7 +194,18 @@ func symbolPage(symbols []registry.Symbol, offset int) response {
 	nextSize := len(withNext) - len(empty)
 	size := len(empty)
 	for i := offset; i < end; i++ {
-		row, err := json.Marshal(symbols[i])
+		symbol := symbols[i]
+		var entry any = symbol
+		if calls != nil && symbol.Bindable && symbol.Kind == "function" && symbol.Owner == "" {
+			if target, ok := calls.targets[symbol.PackagePath+"."+symbol.Name]; ok {
+				info := CallInfo{Results: target.fn.Type().NumOut(), HasError: target.hasError}
+				if info.HasError {
+					info.Results--
+				}
+				entry = CatalogEntry{Symbol: symbol, Call: &info}
+			}
+		}
+		row, err := json.Marshal(entry)
 		if err != nil {
 			return response{Version: version, Error: "could not encode symbol"}
 		}
@@ -208,4 +230,25 @@ func symbolPage(symbols []registry.Symbol, offset int) response {
 	}
 	reply.Next = nil
 	return reply
+}
+
+// A one-shot invocation owns this connection. Closing it cancels a cooperative call.
+func (s *Server) singleCall(conn net.Conn, req request) {
+	if conn.SetReadDeadline(time.Time{}) != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		var b [1]byte
+		_, _ = conn.Read(b[:])
+		cancel()
+	}()
+	reply := s.calls.invoke(req, ctx)
+	if conn.SetWriteDeadline(time.Now().Add(ioTimeout)) != nil {
+		return
+	}
+	if errors.Is(writeFrame(conn, maxResponse, reply), errFrameTooLarge) {
+		_ = writeFrame(conn, maxResponse, callFailure("call response exceeds size limit"))
+	}
 }

@@ -56,16 +56,24 @@ func TestSymbolsAndBuild(t *testing.T) {
 		}
 		want := []string{
 			appPrefix + "Alias:alias:false",
+			appPrefix + "AccessValue:constant:false",
+			appPrefix + "ByteValue:constant:false",
+			appPrefix + "Half:constant:false",
 			appPrefix + "Large:constant:false",
 			appPrefix + "Count:function:true",
+			appPrefix + "FindUser:function:true",
 			appPrefix + "Identity:function:false",
 			appPrefix + "Increment:function:true",
 			appPrefix + "InvocationCount:function:true",
 			appPrefix + "PanicCall:function:true",
+			appPrefix + "PreviewProfile:function:true",
 			appPrefix + "Tagged:function:true",
+			appPrefix + "Access:type:false",
+			appPrefix + "Profile:type:false",
 			appPrefix + "Reader:type:false",
 			appPrefix + "User:type:false",
 			appPrefix + "Current:variable:false",
+			appPrefix + "Profile.User:field:false",
 			appPrefix + "Reader.Read:method:false",
 			appPrefix + "User.Name:field:false",
 			appPrefix + "User.Display:method:false",
@@ -95,13 +103,13 @@ func TestSymbolsAndBuild(t *testing.T) {
 			t.Fatal("build changed files in the target source tree")
 		}
 		buildInfo := string(testsupport.RunCLI(t, app, "go", "version", "-m", outputPath))
-		for _, toolModule := range []string{"github.com/spf13/cobra", "golang.org/x/tools"} {
+		for _, toolModule := range []string{"github.com/goplus/ixgo", "github.com/spf13/cobra", "golang.org/x/tools", "golang.org/x/sys", "golang.org/x/text"} {
 			if strings.Contains(buildInfo, toolModule) {
 				t.Errorf("application linked CLI dependency %s", toolModule)
 			}
 		}
 		t.Run("live discovery", func(t *testing.T) {
-			testLiveDiscovery(t, cli, outputPath, catalog)
+			testLiveDiscovery(t, cli, outputPath, app, catalog)
 		})
 	})
 

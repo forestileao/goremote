@@ -55,10 +55,14 @@ func TestCallPoliciesAndResults(t *testing.T) {
 		expectCallError(t, client, "Add", "[1]", "expected 2 arguments")
 		expectCallError(t, client, "Add", "[null,2]", "cannot be null")
 		expectCallError(t, client, "Add", `[1.5,2]`, "does not match type")
-		if _, err := client.call(fixturePackage+".Panic", []byte("[]")); err == nil || err.Error() != "function panicked" {
+		if _, err := client.call(fixturePackage+".Panic", []byte("[]"), false); err == nil || err.Error() != "function panicked" {
 			t.Fatalf("panic response exposed details or did not fail: %v", err)
 		}
-		expectCallError(t, client, "Err", "[]", "fixture error")
+		_, err := client.call(fixturePackage+".Err", []byte("[]"), false)
+		var appErr *ApplicationError
+		if !errors.As(err, &appErr) || !strings.Contains(appErr.Message, "fixture error") {
+			t.Fatalf("expected an application error, got %v", err)
+		}
 		expectCallError(t, client, "Large", "[]", "response exceeds size limit")
 		expectCallResult(t, client, "Add", "[9007199254740993,2]", "[9007199254740995]")
 		expectCallResult(t, client, "Echo", `[{"IDs":{"k":[7]}}]`, `[{"IDs":{"k":[7]}}]`)
@@ -72,6 +76,31 @@ func TestCallPoliciesAndResults(t *testing.T) {
 		expectCallError(t, client, "Unsupported", "[]", "not allowed or supported")
 		expectCallError(t, client, "Custom", "[]", "not allowed or supported")
 	})
+}
+
+func TestCallRejectsAllocationAmplification(t *testing.T) {
+	var calls atomic.Int32
+	symbols := functionSymbols(map[string]any{
+		"Fixed":  func(*[8 << 20]byte) { calls.Add(1) },
+		"Nested": func([]*[512 << 10]byte) { calls.Add(1) },
+		"Large": func() []string {
+			part := strings.Repeat("x", 64<<10)
+			values := make([]string, 32)
+			for i := range values {
+				values[i] = part
+			}
+			return values
+		},
+	})
+	if _, err := prepareCalls(false, []string{fixturePackage + ".Fixed"}, symbols); err == nil {
+		t.Fatal("accepted a fixed argument larger than the decode budget")
+	}
+	client := callSession(t, newTestInvoker(t, true, nil, symbols))
+	expectCallError(t, client, "Nested", "[[[],[],[]]]", "decode memory budget")
+	if calls.Load() != 0 {
+		t.Fatal("oversized arguments reached the native call")
+	}
+	expectCallError(t, client, "Large", "[]", "response exceeds size limit")
 }
 
 func TestCallCancellationAndProcessSlot(t *testing.T) {
@@ -102,7 +131,7 @@ func TestCallCancellationAndProcessSlot(t *testing.T) {
 				client := callSession(t, inv)
 				reply := make(chan error, 1)
 				go func() {
-					_, err := client.call(fixturePackage+".Wait", []byte("[]"))
+					_, err := client.call(fixturePackage+".Wait", []byte("[]"), false)
 					reply <- err
 				}()
 				select {
@@ -128,6 +157,61 @@ func TestCallCancellationAndProcessSlot(t *testing.T) {
 			})
 		}
 	})
+
+	for _, mode := range []struct {
+		name  string
+		typed bool
+	}{
+		{"typed", true},
+		{"one-shot", false},
+	} {
+		t.Run(mode.name+" disconnect cancels context and retains an active slot", func(t *testing.T) {
+			started := make(chan struct{})
+			canceled := make(chan struct{})
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(unblock)
+			symbols := functionSymbols(map[string]any{
+				"Block": func(ctx context.Context) {
+					close(started)
+					<-ctx.Done()
+					close(canceled)
+					<-release
+				},
+				"Count": func() int { return 42 },
+			})
+			inv := newTestInvoker(t, true, nil, symbols)
+			client := callSession(t, inv)
+			reply := make(chan error, 1)
+			go func() {
+				_, err := client.exchange(request{
+					Version: version, Op: "call", Symbol: fixturePackage + ".Block",
+					Args: []byte("[]"), Typed: mode.typed, CancelOnDisconnect: !mode.typed,
+				})
+				reply <- err
+			}()
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("call did not reach the application")
+			}
+			if err := client.conn.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-reply; err == nil {
+				t.Fatal("closed client received a successful call result")
+			}
+			select {
+			case <-canceled:
+			case <-time.After(time.Second):
+				t.Fatal("application did not observe the closed connection")
+			}
+			next := callSession(t, inv)
+			expectCallError(t, next, "Count", "[]", "busy")
+			unblock()
+			waitForSlot(t, next)
+		})
+	}
 
 	t.Run("non-cooperative call retains slot after timeout and restart", func(t *testing.T) {
 		started := make(chan struct{})
@@ -187,14 +271,14 @@ func callSession(t *testing.T, calls *invoker) *session {
 
 func expectCallError(t *testing.T, client *session, name, args, want string) {
 	t.Helper()
-	if _, err := client.call(fixturePackage+"."+name, []byte(args)); err == nil || !strings.Contains(err.Error(), want) {
+	if _, err := client.call(fixturePackage+"."+name, []byte(args), false); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("%s: got %v, want %q", name, err, want)
 	}
 }
 
 func expectCallResult(t *testing.T, client *session, name, args, want string) {
 	t.Helper()
-	got, err := client.call(fixturePackage+"."+name, []byte(args))
+	got, err := client.call(fixturePackage+"."+name, []byte(args), false)
 	if err != nil || string(got) != want {
 		t.Fatalf("%s: got %s, %v, want %s", name, got, err, want)
 	}
@@ -204,7 +288,7 @@ func waitForSlot(t *testing.T, client *session) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		got, err := client.call(fixturePackage+".Count", []byte("[]"))
+		got, err := client.call(fixturePackage+".Count", []byte("[]"), false)
 		if err == nil && string(got) == "[42]" {
 			return
 		}

@@ -16,6 +16,7 @@ type Symbol struct {
 	Kind        string `json:"kind"`
 	Type        string `json:"type"`
 	Value       string `json:"value,omitempty"`
+	ConstBase   string `json:"const_base,omitempty"`
 	Bindable    bool   `json:"bindable,omitempty"`
 	Function    any    `json:"-"`
 }

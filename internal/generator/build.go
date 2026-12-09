@@ -30,6 +30,7 @@ func init() {
 			PackagePath: {{printf "%q" .PackagePath}}, Owner: {{printf "%q" .Owner}},
 			Name: {{printf "%q" .Name}}, Kind: {{printf "%q" .Kind}}, Type: {{printf "%q" .Type}},
 			Value: {{printf "%q" .Value}}, Bindable: {{.Bindable}},
+				{{if .ConstBase}}ConstBase: {{printf "%q" .ConstBase}},{{end}}
 			{{if .Bindable}}Function: {{.Name}},{{end}}
 		},
 		{{end}}

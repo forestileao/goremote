@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,10 +25,12 @@ type callTarget struct {
 }
 
 type invoker struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	targets map[string]callTarget
-	timeout time.Duration
+	ctx       context.Context
+	cancel    context.CancelFunc
+	targets   map[string]callTarget
+	timeout   time.Duration
+	typesOnce sync.Once
+	types     map[string]reflect.Type
 }
 
 func prepareCalls(all bool, allowed []string, symbols []registry.Symbol) (*invoker, error) {
@@ -69,7 +72,7 @@ func prepareCalls(all bool, allowed []string, symbols []registry.Symbol) (*invok
 	return &invoker{ctx: ctx, cancel: cancel, targets: targets, timeout: callTimeout}, nil
 }
 
-func (i *invoker) invoke(req request) response {
+func (i *invoker) invoke(req request, caller context.Context) response {
 	if i == nil {
 		return callFailure("calls are disabled")
 	}
@@ -79,6 +82,8 @@ func (i *invoker) invoke(req request) response {
 	}
 	ctx, cancel := context.WithTimeout(i.ctx, i.timeout)
 	defer cancel()
+	stop := context.AfterFunc(caller, cancel)
+	defer stop()
 	if ctx.Err() != nil {
 		return callContextFailure(ctx)
 	}
@@ -92,7 +97,7 @@ func (i *invoker) invoke(req request) response {
 			callActive.Store(false)
 			replies <- reply
 		}()
-		reply = target.execute(ctx, req.Args)
+		reply = target.execute(ctx, req.Args, req.Typed)
 	}()
 	select {
 	case reply := <-replies:
@@ -116,7 +121,7 @@ func callFailure(message string) response {
 	return response{Version: version, Error: message}
 }
 
-func (t callTarget) execute(ctx context.Context, raw json.RawMessage) (reply response) {
+func (t callTarget) execute(ctx context.Context, raw json.RawMessage, typed bool) (reply response) {
 	defer func() {
 		if recover() != nil {
 			reply = callFailure("function panicked")
@@ -130,22 +135,42 @@ func (t callTarget) execute(ctx context.Context, raw json.RawMessage) (reply res
 		return callContextFailure(ctx)
 	}
 	results := t.fn.Call(args)
+	reply.Version = version
+	budget := callBudget{left: maxResponse, fields: make(map[reflect.Type][]callField)}
 	if t.hasError {
 		last := results[len(results)-1]
 		if !last.IsNil() {
 			message := last.Interface().(error).Error()
-			if message == "" || len(message) > maxResponse {
-				return callFailure("function returned an error")
+			reply.Error = "function returned an error"
+			reply.ErrorKind = "application"
+			if typed {
+				if !budget.string(message, false) {
+					return callFailure("call response exceeds size limit")
+				}
+				reply.ApplicationMessage = message
+			} else {
+				if message != "" && len(message) <= maxResponse {
+					if !budget.string(message, false) {
+						return callFailure("call response exceeds size limit")
+					}
+					reply.Error += ": " + message
+				}
+				return reply
 			}
-			return callFailure("function returned an error: " + message)
 		}
 		results = results[:len(results)-1]
 	}
 	if ctx.Err() != nil {
 		return callContextFailure(ctx)
 	}
+	if !budget.take(2 + uintptr(max(0, len(results)-1))) {
+		return callFailure("call response exceeds size limit")
+	}
 	values := make([]any, len(results))
 	for i, result := range results {
+		if !budget.output(result, 0, false) {
+			return callFailure("call response exceeds size limit")
+		}
 		values[i] = result.Interface()
 	}
 	body, err := json.Marshal(values)
@@ -155,7 +180,8 @@ func (t callTarget) execute(ctx context.Context, raw json.RawMessage) (reply res
 	if len(body) > maxResponse {
 		return callFailure("call response exceeds size limit")
 	}
-	return response{Version: version, Results: body}
+	reply.Results = body
+	return reply
 }
 
 func (t callTarget) decodeArgs(ctx context.Context, raw json.RawMessage) ([]reflect.Value, error) {
@@ -170,7 +196,11 @@ func (t callTarget) decodeArgs(ctx context.Context, raw json.RawMessage) ([]refl
 	if t.hasContext {
 		values = append(values, reflect.ValueOf(ctx))
 	}
+	budget := callBudget{left: maxResponse, fields: make(map[reflect.Type][]callField)}
 	for i, argument := range t.args {
+		if !budget.argument(argument, input[i]) {
+			return nil, errors.New("call arguments exceed decode memory budget")
+		}
 		if bytes.Equal(bytes.TrimSpace(input[i]), []byte("null")) {
 			switch argument.Kind() {
 			case reflect.Pointer, reflect.Slice, reflect.Map:

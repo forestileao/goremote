@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"goremote/internal/shell"
 )
 
 func newRootCommand() *cobra.Command {
@@ -17,11 +19,16 @@ func newRootCommand() *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Args:          usageArgs(cobra.NoArgs),
-		RunE:          func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if shell.Interactive(cmd.InOrStdin(), cmd.OutOrStdout()) {
+				return runShell(cmd, nil)
+			}
+			return cmd.Help()
+		},
 	}
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	cmd.CompletionOptions.DisableDefaultCmd = true
-	cmd.AddCommand(newSymbolsCommand(), newBuildCommand(), newPSCommand(), newConnectCommand(), newCallCommand())
+	cmd.AddCommand(newSymbolsCommand(), newBuildCommand(), newPSCommand(), newConnectCommand(), newCallCommand(), newShellCommand())
 	return cmd
 }
 

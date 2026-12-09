@@ -25,7 +25,7 @@ func BenchmarkCallAdapter(b *testing.B) {
 		ctx := context.Background()
 		b.ReportAllocs()
 		for b.Loop() {
-			result := target.execute(ctx, args)
+			result := target.execute(ctx, args, false)
 			if result.Error != "" || string(result.Results) != "[9007199254740995]" {
 				b.Fatalf("unexpected result: %+v", result)
 			}
@@ -109,7 +109,7 @@ func benchmarkCallExchange(b *testing.B, server *Server, conn, peer net.Conn) {
 	args := json.RawMessage("[9007199254740993,2]")
 	b.ReportAllocs()
 	for b.Loop() {
-		result, err := client.call(fixturePackage+".Add", args)
+		result, err := client.call(fixturePackage+".Add", args, false)
 		if err != nil || string(result) != "[9007199254740995]" {
 			b.Fatalf("unexpected result: %s, %v", result, err)
 		}

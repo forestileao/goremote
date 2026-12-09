@@ -10,7 +10,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,11 +21,8 @@ import (
 	"goremote/registry"
 )
 
-func testLiveDiscovery(t *testing.T, cli, app string, catalog []registry.Symbol) {
+func testLiveDiscovery(t *testing.T, cli, app, sourceDir string, catalog []registry.Symbol) {
 	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("live discovery requires Linux")
-	}
 	base, err := os.MkdirTemp("/tmp", "gr-")
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +116,73 @@ func testLiveDiscovery(t *testing.T, cli, app string, catalog []registry.Symbol)
 			expectCLICallResult(t, base, cli, pid, "InvocationCount", "[1]")
 			stop(false)
 		})
+	})
+
+	t.Run("live interactive shell", func(t *testing.T) {
+		pid, stop := startLiveFixture(t, base, app, "serve", "read-only")
+		project := filepath.Join(base, "workspace-project")
+		if err := os.Mkdir(project, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for name, source := range map[string]string{
+			"go.mod":     "module example.test/project/v2\n\ngo 1.26.0\n",
+			"project.go": "package project\nfunc Offset() int { return 34 }\n",
+		} {
+			if err := os.WriteFile(filepath.Join(project, name), []byte(source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		work := filepath.Join(base, "go.work")
+		testsupport.RunCLI(t, base, "go", "work", "init", sourceDir, project)
+		cmd := testsupport.CLICommand(sourceDir, cli, "shell", strconv.Itoa(pid))
+		cmd.Env = append(cmd.Env, "NO_COLOR=1", "GOWORK="+work)
+		terminal := testsupport.StartTerminal(t, cmd)
+		terminal.Expect(t, fmt.Sprintf("Connected to %s (PID %d)", filepath.Base(app), pid))
+		terminal.Expect(t, "go> ")
+		terminal.Send(t, "app.Co\t")
+		terminal.Expect(t, "app.Count(")
+		terminal.Send(t, ")\r")
+		terminal.Expect(t, "\r\n42\r\n")
+		terminal.Expect(t, "go> ")
+		run := func(line, want string) {
+			t.Helper()
+			terminal.Send(t, line+"\r")
+			if want != "" {
+				terminal.Expect(t, want)
+			}
+			terminal.Expect(t, "go> ")
+		}
+		run(`{ app := struct{ Count func() int }{func() int { return 7 }}; if app.Count() != 7 { panic("wrong call") } }`, "")
+		run(`app.Half`, "\r\n0.5\r\n")
+		run(`:type app.ByteValue`, "\r\nuint8\r\n")
+		run(`:type app.AccessValue`, "\r\napp.Access\r\n")
+		run(`view := app.PreviewProfile(app.Profile{User: &app.User{Name: "preview"}})`, "")
+		run(`view.Name`, "\r\n\"preview\"\r\n")
+		run(`view.User.Name`, "\r\n\"preview\"\r\n")
+		run(`import "example.test/project/v2"`, "")
+		run(`project.Offset()`, "\r\n34\r\n")
+		run(`import localdep "example.test/dependency"`, "")
+		run(`localdep.Identity(34)`, "\r\n34\r\n")
+		run(`user, err := app.FindUser(app.User{Name: "Pedro"})`, "")
+		run(`user.Name`, "\r\n\"Pedro\"\r\n")
+		run(`err.Error()`, "\r\n\"partial user\"\r\n")
+		run(`:type user`, "\r\napp.User\r\n")
+		run(`app.FindUser("invalid")`, "cannot use")
+		run(`false && func() bool { _, _ = app.FindUser(user); return true }()`, "\r\nfalse\r\n")
+		run(`app.Increment()`, "not allowed")
+		run(`app.InvocationCount()`, "\r\n1\r\n")
+		run(`if true { _, _ = app.FindUser(user) }; next := user.Name`, "")
+		run(`next`, "\r\n\"Pedro\"\r\n")
+		run(`app.InvocationCount()`, "\r\n2\r\n")
+		run(`app := struct{ Count func() int }{func() int { return 7 }}`, "")
+		run(`app.Count()`, "\r\n7\r\n")
+		run(`:reset`, "Local state reset.")
+		run(`app.InvocationCount()`, "\r\n2\r\n")
+		expectCLICallFailure(t, base, cli, pid, "FindUser", "function returned an error: partial user", `[{"Name":"one-shot"}]`)
+		stop(true)
+		terminal.Send(t, "app.Count()\r")
+		terminal.Expect(t, fmt.Sprintf("Disconnected from %s (PID %d).", filepath.Base(app), pid))
+		terminal.Wait(t)
 	})
 
 	t.Run("page size limits and stale endpoints", func(t *testing.T) {
@@ -234,9 +297,12 @@ func expectCLICallResult(t *testing.T, dir, cli string, pid int, name, want stri
 	}
 }
 
-func expectCLICallFailure(t *testing.T, dir, cli string, pid int, name, message string) {
+func expectCLICallFailure(t *testing.T, dir, cli string, pid int, name, message string, args ...string) {
 	t.Helper()
-	cmd := testsupport.CLICommand(dir, cli, "call", strconv.Itoa(pid), "example.test/app."+name, "[]")
+	if len(args) == 0 {
+		args = []string{"[]"}
+	}
+	cmd := testsupport.CLICommand(dir, cli, "call", strconv.Itoa(pid), "example.test/app."+name, args[0])
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,7 +17,7 @@ func serve() {
 		switch os.Args[2] {
 		case "read-only":
 			options = append(options, goremote.WithReadOnlyCalls(
-				"example.test/app.Count", "example.test/app.InvocationCount", "example.test/app.PanicCall",
+				"example.test/app.Count", "example.test/app.FindUser", "example.test/app.InvocationCount", "example.test/app.PanicCall", "example.test/app.PreviewProfile",
 			))
 		case "all":
 			options = append(options, goremote.WithAllExportedCalls())
@@ -60,3 +61,10 @@ func Increment() { invocations++ }
 func InvocationCount() int { return invocations }
 
 func PanicCall() { panic("fixture panic") }
+
+func FindUser(query User) (User, error) {
+	invocations++
+	return User{Name: query.Name}, errors.New("partial user")
+}
+
+func PreviewProfile(profile Profile) Profile { return profile }

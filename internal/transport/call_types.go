@@ -30,24 +30,28 @@ func prepareTarget(fn any) (callTarget, bool) {
 		input := signature.In(i)
 		if i == 0 && input == contextType {
 			target.hasContext = true
-		} else if plainJSON(input, seen) {
+		} else if plainJSON(input, seen, maxResponse) {
 			target.args = append(target.args, input)
 		} else {
 			return callTarget{}, false
 		}
 	}
+	clear(seen)
 	for i := range signature.NumOut() {
 		output := signature.Out(i)
 		if i == signature.NumOut()-1 && output == errorType {
 			target.hasError = true
-		} else if !plainJSON(output, seen) {
+		} else if !plainJSON(output, seen, ^uintptr(0)) {
 			return callTarget{}, false
 		}
 	}
 	return target, true
 }
 
-func plainJSON(t reflect.Type, seen map[reflect.Type]bool) bool {
+func plainJSON(t reflect.Type, seen map[reflect.Type]bool, maxSize uintptr) bool {
+	if t.Size() > maxSize {
+		return false
+	}
 	if seen[t] {
 		return true
 	}
@@ -64,15 +68,15 @@ func plainJSON(t reflect.Type, seen map[reflect.Type]bool) bool {
 		reflect.Float32, reflect.Float64:
 		return true
 	case reflect.Pointer, reflect.Array, reflect.Slice:
-		return plainJSON(t.Elem(), seen)
+		return plainJSON(t.Elem(), seen, maxSize)
 	case reflect.Map:
-		return t.Key().Kind() == reflect.String && plainJSON(t.Key(), seen) && plainJSON(t.Elem(), seen)
+		return t.Key().Kind() == reflect.String && plainJSON(t.Key(), seen, maxSize) && plainJSON(t.Elem(), seen, maxSize)
 	case reflect.Struct:
 		for field := range t.Fields() {
-			if field.Tag.Get("json") == "-" || (!field.IsExported() && !field.Anonymous) {
+			if !snapshotField(field) {
 				continue
 			}
-			if !plainJSON(field.Type, seen) {
+			if !plainJSON(field.Type, seen, maxSize) {
 				return false
 			}
 		}

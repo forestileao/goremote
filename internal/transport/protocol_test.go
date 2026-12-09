@@ -94,7 +94,7 @@ func TestCatalogExchange(t *testing.T) {
 	t.Cleanup(unblock)
 	callResult := make(chan error, 1)
 	go func() {
-		result, err := client.call("example.test/fixture/pkg000.Func00", []byte("[]"))
+		result, err := client.call("example.test/fixture/pkg000.Func00", []byte("[]"), false)
 		if err == nil && string(result) != "[0]" {
 			err = fmt.Errorf("first package returned %s, want [0]", result)
 		}
@@ -114,8 +114,24 @@ func TestCatalogExchange(t *testing.T) {
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("catalog should contain the entire sorted snapshot: got %d symbols, want %d, %v", len(got), len(want), err)
 	}
+	shellView, err := fetchCatalog[CatalogEntry](viewer, true)
+	if err != nil || len(shellView) != len(want) {
+		t.Fatalf("shell catalog: got %d entries, %v", len(shellView), err)
+	}
+	var granted int
+	for _, entry := range shellView {
+		if entry.Call != nil {
+			if !entry.Bindable || entry.Call.Results != 1 || entry.Call.HasError {
+				t.Fatalf("incorrect call metadata for %s.%s: %+v", entry.PackagePath, entry.Name, entry.Call)
+			}
+			granted++
+		}
+	}
+	if granted != packages*functionsPerPackage {
+		t.Fatalf("shell advertised %d callable functions", granted)
+	}
 	second := "example.test/fixture/pkg080.Func00"
-	if _, err := viewer.call(second, []byte("[]")); err == nil || err.Error() != "busy" {
+	if _, err := viewer.call(second, []byte("[]"), false); err == nil || err.Error() != "busy" {
 		t.Fatalf("second session should see the occupied slot: %v", err)
 	}
 	unblock()
@@ -126,7 +142,7 @@ func TestCatalogExchange(t *testing.T) {
 		second:                               "[480]",
 		"example.test/fixture/pkg159.Func00": "[954]",
 	} {
-		result, err := viewer.call(target, []byte("[]"))
+		result, err := viewer.call(target, []byte("[]"), false)
 		if err != nil || string(result) != expected {
 			t.Fatalf("%s returned %s, %v, want %s", target, result, err, expected)
 		}
@@ -134,7 +150,7 @@ func TestCatalogExchange(t *testing.T) {
 }
 
 func TestSymbolTooLargeForPage(t *testing.T) {
-	reply := symbolPage([]registry.Symbol{{Value: strings.Repeat("x", maxResponse)}}, 0)
+	reply := symbolPage([]registry.Symbol{{Value: strings.Repeat("x", maxResponse)}}, 0, nil)
 	if reply.Error != "symbol exceeds response size limit" || reply.Next != nil {
 		t.Fatalf("oversized symbol must return an error without a retry offset: %+v", reply)
 	}
