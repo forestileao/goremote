@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./...
+      - name: Package the Linux x86-64 CLI
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          mkdir dist
+          go build -trimpath -o dist/goremote ./cmd/goremote
+          dist/goremote --help
+          cp LICENSE dist/
+          cd dist
+          tar -czf goremote_linux_amd64.tar.gz goremote LICENSE
+          sha256sum goremote_linux_amd64.tar.gz > goremote_linux_amd64.tar.gz.sha256
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/goremote_linux_amd64.tar.gz \
+            dist/goremote_linux_amd64.tar.gz.sha256 \
+            --title "Go Remote $GITHUB_REF_NAME" --verify-tag --notes-from-tag
